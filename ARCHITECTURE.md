@@ -1,6 +1,6 @@
 # Krikbuzz Live — Architecture & Phase 0 Plan
 
-> **Phase 0 status:** Approved with changes — moving into Phase 1.  
+> **Phase 1 status:** Server skeleton, auth/roles/rate-limit, tests, React shell, and Render blueprint implemented. Waiting on Atlas URI & Render deploy click for live URL check.  
 > **Goal:** A simple, readable, real-time cricket match centre with AI that a final-year student can explain line-by-line in a 20-minute walkthrough.
 
 ---
@@ -82,9 +82,10 @@ krikbuzz-live/
 │   ├── loadtest.js              # Phase 3: 50-client WS load + reconnect test
 │   └── contract-test.js         # Phase 8: live-URL API & WS contract check
 ├── server/
-│   ├── index.js                 # Entry: connect DB, start HTTP + WS + simulator
+│   ├── index.js                 # Entry: connect DB, seed admin, start HTTP server
 │   ├── app.js                   # Express app factory (exported for Supertest)
 │   ├── config.js                # Loads & validates env variables once
+│   ├── db.js                    # Mongoose connection & clean disconnect helpers
 │   ├── models/
 │   │   ├── User.js
 │   │   ├── Match.js
@@ -109,6 +110,7 @@ krikbuzz-live/
 │   │   ├── summary.js           # Phase 9: GET /api/matches/:id/summary
 │   │   └── push.js              # Phase 12: subscribe / unsubscribe / vapid key
 │   ├── services/
+│   │   ├── seedAdmin.js         # Env-driven idempotent admin account seeder
 │   │   ├── scoring.js           # Pure function: computeMatchState(balls, config)
 │   │   ├── matchScript.js       # Seeded repeatable match script (fictional teams)
 │   │   ├── simulator.js         # 2.5s loop, seq increment, persist-before-publish
@@ -163,7 +165,7 @@ krikbuzz-live/
 ```
 
 **Approved libraries only:**
-- Server: `express`, `ws`, `mongoose`, `bcryptjs`, `jsonwebtoken`, `dotenv`, `cors` (dev only if needed), `helmet` (or minimal security headers — let's ask if needed; zero extra bloat), `vitest`, `supertest`. Phase 12: `web-push`. Phase 13: `ioredis`.
+- Server: `express`, `ws`, `mongoose` (v9.13.6 — patched MongoDB driver), `bcryptjs` (pure-JS bcrypt, zero native build issues on Windows/Render), `jsonwebtoken`, `dotenv`, `vitest`, `supertest`. Phase 12: `web-push`. Phase 13: `ioredis`.
 - Client: `react`, `react-dom`, `lucide-react`, `vite`, `@vitejs/plugin-react`.
 - Gemini API: called with built-in Node `fetch` (Node 24 has native `fetch` + `AbortSignal.timeout`) — no extra SDK needed, easier to explain and audit!
 
