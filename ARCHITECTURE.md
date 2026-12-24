@@ -1,6 +1,6 @@
 # Krikbuzz Live — Architecture & Phase 0 Plan
 
-> **Phase 0 status:** Plan only (no application code yet).  
+> **Phase 0 status:** Approved with changes — moving into Phase 1.  
 > **Goal:** A simple, readable, real-time cricket match centre with AI that a final-year student can explain line-by-line in a 20-minute walkthrough.
 
 ---
@@ -184,8 +184,8 @@ All match-scoped live records carry `matchId` and `cycle` (integer loop counter,
 ### `matches`
 - `matchId`: String, required, unique (e.g. `"demo"`)
 - `title`: String (e.g. `"Deccan Hawks vs Coastal Mariners"`)
-- `format`: String (e.g. `"T6 Friendly"` — configurable overs)
-- `maxOvers`: Number (default `6`, see Assumptions)
+- `format`: String (e.g. `"T20 Friendly"`)
+- `maxOvers`: Number (default `20`)
 - `teams`: `{ teamA: { code, name, players: [...] }, teamB: { code, name, players: [...] } }`
 - `status`: String, enum `["live", "paused", "innings_break", "completed"]`
 - `currentCycle`: Number, default `1`
@@ -243,8 +243,8 @@ All match-scoped live records carry `matchId` and `cycle` (integer loop counter,
   - `{ matchId: 1, cycle: 1, innings: 1, over: 1, scored: 1 }`
 
 ### `leaderboard_entries`
+**Cumulative per user per match (never reset per cycle and never deleted during retention).**
 - `matchId`: String, required
-- `cycle`: Number, required
 - `userId`: ObjectId ref `User`, required
 - `userName`: String, required
 - `points`: Number, default `0`
@@ -253,9 +253,9 @@ All match-scoped live records carry `matchId` and `cycle` (integer loop counter,
 - `totalPredictions`: Number, default `0`
 - `updatedAt`: Date
 - **Indexes:**
-  - `{ matchId: 1, cycle: 1, userId: 1 }` **unique**
-  - `{ matchId: 1, cycle: 1, points: -1, exactHits: -1 }`
-- **Note on idempotency:** Scoring runs atomically per prediction: `findOneAndUpdate({ _id, scored: false }, { $set: { scored: true, ... } })`. Only when that transition succeeds do we `$inc` `leaderboard_entries`. Even a crash mid-over or server restart can never award points twice.
+  - `{ matchId: 1, userId: 1 }` **unique**
+  - `{ matchId: 1, points: -1, exactHits: -1 }`
+- **Note on idempotency:** Predictions still keep `cycle` so loops never collide. Scoring runs atomically per prediction: `findOneAndUpdate({ _id, scored: false }, { $set: { scored: true, ... } })`. Only when that transition succeeds do we `$inc` the user's cumulative `leaderboard_entries` document for `matchId`. Even a crash mid-over or server restart can never award points twice, and retention cleanup NEVER touches `leaderboard_entries`.
 
 ### `chat_messages`
 - `matchId`: String, required
@@ -303,7 +303,7 @@ All match-scoped live records carry `matchId` and `cycle` (integer loop counter,
 | GET | `/api/matches` | Public | — | `200 {"matches":[...]}` | — |
 | GET | `/api/matches/:id/balls` | Public | `?since=<seq>` (default `0`) | `200 {"balls":[...],"historyTruncated":false}` | `400`, `404` |
 | POST | `/api/matches/:id/predictions` | Bearer (fan/admin) | `{innings, over, bucket}` where `bucket ∈ ["0-5","6-10","11+"]` | `201 {"prediction":{...}}` | `400`, `401`, `404`, `409` (dup/locked) |
-| GET | `/api/matches/:id/leaderboard` | Public | Optional `?cycle=<n>` | `200 {"leaderboard":[...],"cycle":n}` | `404` |
+| GET | `/api/matches/:id/leaderboard` | Public | — | `200 {"leaderboard":[...]}` (cumulative per user per match) | `404` |
 | POST | `/api/matches/:id/chat` | Bearer (fan/admin) | `{text}` | `201 {"message":{...}}` | `400`, `401`, `404`, `422` (blocked), `429` (rate limit) |
 | POST | `/api/matches/:id/ask` | Public (or Bearer; see Questions) | `{question}` | `200 {"answer":"...","intent":"...","source":"..."}` | `400`, `404` |
 | POST | `/api/matches/:id/simulate` | Bearer (**admin only**) | Optional `{action: "start"|"pause"|"step"|"reset"}` | `200 {"status":"...","match":{...}}` | `401`, `403`, `404` |
@@ -373,7 +373,7 @@ Viewing needs **no login**.
 ```
 4. **Leaderboard update** (`"type": "leaderboard"`):
 ```json
-{ "type": "leaderboard", "matchId": "demo", "cycle": 2, "over": 3, "innings": 1, "leaderboard": [] }
+{ "type": "leaderboard", "matchId": "demo", "over": 3, "innings": 1, "leaderboard": [] }
 ```
 5. **Innings summary** (Phase 9, `"type": "summary"`):
 ```json
@@ -410,17 +410,16 @@ Viewing needs **no login**.
 - Unbounded size at conservative `1 KB/doc` (document + indexes): `1.55 GB` → **OVER 512 MB FREE LIMIT!**
 
 **Solution: Bounded Cycle Retention (`MAX_RETAINED_CYCLES = 20`)**
-- Suppose demo script is 6 overs/innings (~78 balls/cycle, ~3.25 min/cycle):
-  - `21 cycles` (current + 20 previous) × `78 balls` = `1,638 ball docs` ≈ **1.6 MB**.
-- Even if script is 20 overs/innings (~255 balls/cycle, ~10.6 min/cycle):
-  - `21 cycles` × `255 balls` = `5,355 ball docs` ≈ **5.4 MB**.
-- When cycle `C` finishes and cycle `C + 1` starts, delete documents with `cycle < C - MAX_RETAINED_CYCLES` across `balls`, `predictions`, and `leaderboard_entries` (never delete `C` or `C - 1`).
+- Demo script is **20 overs/innings** (~255 balls/cycle including extras, ~10.6 min/cycle at 2.5 s/ball):
+  - `21 cycles` (current + 20 previous) × `255 balls` = `5,355 ball docs` ≈ **5.4 MB** (at conservative 1 KB/doc incl. indexes).
+- When cycle `C` finishes and cycle `C + 1` starts, delete documents with `cycle < C - MAX_RETAINED_CYCLES` across `balls` and `predictions` only (never delete `C` or `C - 1`).
+- **`leaderboard_entries` are NEVER deleted during retention** because scores are cumulative per user per match across all cycles (1 doc per user per match, tiny footprint).
 - `chat_messages`: keep latest `500` per match (~150 KB).
 - `commentary_cache`: bounded by unique deliveries in script (≤ 300 docs, < 200 KB).
 - `innings_summaries`: 2 docs per match (< 20 KB).
 - **Total steady-state DB footprint:** **< 10 MB forever** (< 2% of 512 MB).
 
-**Trade-off:** Historical ball-by-ball logs older than `MAX_RETAINED_CYCLES` are discarded. A client offline longer than ~65 minutes (at 6 overs/cycle) gets all retained balls plus `historyTruncated: true` so the UI cleanly shows the latest live state without crashing or claiming full history.
+**Trade-off:** Historical ball-by-ball logs and scored prediction rows older than `MAX_RETAINED_CYCLES` are discarded (cumulative user totals on the leaderboard remain intact). A client offline longer than ~3.5 hours (20 cycles × 10.6 min) gets all retained balls plus `historyTruncated: true` so the UI cleanly shows the latest live state without crashing or claiming full history.
 
 ---
 
@@ -486,11 +485,11 @@ Viewing needs **no login**.
 
 1. **Fictional teams:** `Deccan Hawks (DCH)` vs `Coastal Mariners (CMN)` with fully fictional players, zero real logos.
 2. **Over numbering:** **1-based** across API and UI (`over: 1` corresponds to cricket ball labels `0.1–0.6`, `over: 2` to `1.1–1.6`, etc.).
-3. **Match script length:** Proposed **6 overs per innings** (~3.25 min per full loop at 2.5 s/ball) so a full chase, innings summary, and cycle rollover can be watched live during grading and walkthroughs. *(Pending user confirmation.)*
+3. **Match script length:** **20 overs per innings** (~255 deliveries/cycle including extras, ~10.6 min per full loop at 2.5 s/ball). *(Confirmed by user.)*
 4. **Between-innings pause:** Exactly 1 tick (`2.5 s`, never > 3 s) between innings 1 end and innings 2 ball 1, and between match end and cycle N+1 ball 1.
-5. **Prediction window:** Fans can predict only the NEXT over (`currentOver + 1`, or Over `1` of innings 2 during the 1-tick innings break). Over `1` of innings 1 is locked once ball `0.1` is emitted.
-6. **Ask endpoint auth:** `POST /api/matches/:id/ask` is **public** (viewing + asking needs no login, matching the spec where only predictions, chat, and simulate require auth; basic per-IP rate limit keeps Gemini quota safe). *(Pending user confirmation.)*
-7. **Gemini API calls:** Implemented with Node 24 native `fetch` against the official Gemini REST endpoint using `GEMINI_MODEL` env var (`gemini-2.5-flash` default example), keeping dependencies minimal.
+5. **Prediction window:** Fans can predict only the NEXT over (`currentOver + 1`, or Over `1` of innings 2 during the 1-tick innings break). Over `1` of innings 1 is locked once ball `0.1` is emitted. `predictions` track `cycle` so loops never collide, while `leaderboard_entries` are **cumulative per user per match** and never reset or deleted by retention.
+6. **Ask endpoint auth:** `POST /api/matches/:id/ask` is **public** with a per-IP rate limit. *(Confirmed by user.)*
+7. **Gemini API calls:** Model is set via `GEMINI_MODEL=gemini-3.5-flash-lite` (never `gemini-2.5-flash`). Current Gemini API docs must be checked for request format changes before writing AI code in Phase 5/6. Implemented with Node 24 native `fetch` to keep dependencies minimal.
 
 ---
 
@@ -508,10 +507,11 @@ Viewing needs **no login**.
 
 ---
 
-## 11. Open Questions for Approval (Before Phase 1)
+## 11. Resolved Phase 0 Decisions
 
-1. **Match script length:** Is **6 overs per innings** (~3.3 min per loop, great for live demo & walkthrough) good, or do you prefer a full **20 overs per innings** (~10.5 min loop)?
-2. **Over numbering:** Confirm **1-based** over numbers (`over: 1` = balls `0.1–0.6`, `over: 2` = `1.1–1.6`) across API and UI.
-3. **Ask endpoint auth:** Confirm `POST /api/matches/:id/ask` should be **public** (no login needed, with per-IP rate limit) rather than login-gated.
-4. **Admin & DB accounts:** When Phase 1 starts, you'll need to provide (locally in `.env` and on Render, NEVER in chat/git): MongoDB Atlas connection string, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and a Render account linked to `subhash446/krikbuzz-live`. Let me know if you already have MongoDB Atlas and Render ready.
-5. **Wireframes:** Please review [docs/WIREFRAMES.md](docs/WIREFRAMES.md) and confirm or request changes before Phase 1 starts.
+1. **Match script length:** Confirmed **20 overs per innings** (~10.6 min loop).
+2. **Over numbering:** Confirmed **1-based** over numbers (`over: 1` = balls `0.1–0.6`, `over: 2` = `1.1–1.6`) across API and UI.
+3. **Ask endpoint auth:** Confirmed `POST /api/matches/:id/ask` is **public** with a per-IP rate limit.
+4. **Wireframes:** Approved (`docs/WIREFRAMES.md`).
+5. **Gemini model:** Use `GEMINI_MODEL=gemini-3.5-flash-lite` (never `gemini-2.5-flash`). Verify current Gemini API request format docs before implementing AI code in Phase 5/6.
+6. **Leaderboard:** **Cumulative per user per match** (never reset per cycle, never deleted by retention; keep `cycle` on `predictions`).
