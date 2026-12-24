@@ -1,0 +1,31 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-time cricket match centre with AI commentary, predictions, chat, and guarded Q&A",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node --watch server/index.js",
+    "start": "node server/index.js",
+    "seed": "node scripts/seed.js",
+    "build:client": "npm --prefix client run build",
+    "build": "npm --prefix client install --include=dev && npm --prefix client run build",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^9.13.6",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "supertest": "^7.0.0",
+    "vitest": "^2.1.8"
+  }
+}
